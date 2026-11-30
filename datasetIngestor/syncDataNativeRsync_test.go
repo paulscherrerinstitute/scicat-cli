@@ -54,7 +54,7 @@ func TestPlanRsyncTransfer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := rsyncPlan{batches: []rsyncBatch{{sources: []string{src + string(filepath.Separator)}, dest: "archive/x/data/src/"}}}
+		want := rsyncPlan{batches: []rsyncBatch{{sources: []string{src + "/"}, dest: "archive/x/data/src/"}}}
 		if !reflect.DeepEqual(plan, want) {
 			t.Errorf("got %+v, want %+v", plan, want)
 		}
@@ -177,7 +177,7 @@ func TestSyncWithNativeRsync(t *testing.T) {
 	t.Run("whole folder", func(t *testing.T) {
 		home := newHome(t)
 		var out bytes.Buffer
-		if err := syncWithNativeRsync(context.Background(), connectIn(home), src, "archive/1234/data", "", &out); err != nil {
+		if err := syncWithNativeRsync(context.Background(), connectIn(home), unixRsyncFlags, src, "archive/1234/data", "", &out); err != nil {
 			t.Fatalf("sync failed: %v\n%s", err, out.String())
 		}
 		got := listTree(t, filepath.Join(home, "archive", "1234", "data"))
@@ -194,7 +194,7 @@ func TestSyncWithNativeRsync(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := syncWithNativeRsync(context.Background(), connectIn(home), src, "archive/1234/data", listing, &out); err != nil {
+		if err := syncWithNativeRsync(context.Background(), connectIn(home), unixRsyncFlags, src, "archive/1234/data", listing, &out); err != nil {
 			t.Fatalf("sync failed: %v\n%s", err, out.String())
 		}
 		dest := filepath.Join(home, "archive", "1234", "data")
