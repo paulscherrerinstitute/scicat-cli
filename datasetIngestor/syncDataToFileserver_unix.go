@@ -4,107 +4,41 @@
 package datasetIngestor
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"io"
+	"log"
 	"os/exec"
-	"regexp"
 	"strings"
 )
 
-type RsyncCmd struct {
-	Path        string
-	Version     string
-	StderrFlags []string
-}
-
 // functionality needed for "de-central" data
-// copies data from a local machine to a fileserver, uses RSync underneath
+// copies data from a local machine to a fileserver using the rsync protocol. The rsync client is
+// compiled into this binary (no local rsync needed, so it also works with the incompatible
+// openrsync shipped by recent macOS versions); the connection uses the system's ssh binary, so
+// the user's existing ssh setup (Kerberos, ssh-agent, ~/.ssh/config, ...) applies.
 func SyncLocalDataToFileserver(datasetId string, user map[string]string, RSYNCServer string, sourceFolder string, absFileListing string, cmdOutput io.Writer) (err error) {
 	username := user["username"]
 	shortDatasetId := strings.Split(datasetId, "/")[1]
 	destFolder := "archive/" + shortDatasetId + sourceFolder
-	serverConnectString := fmt.Sprintf("%s@%s:%s", username, RSYNCServer, destFolder)
-	// append trailing slash to sourceFolder to indicate that the *contents* of the folder should be copied
-	// no special handling for blanks in sourceFolder needed here
-	fullSourceFolderPath := sourceFolder + "/"
-
-	rsyncCmd, err := getRsyncCmd()
-	if err != nil {
-		return err
+	connect := sshRsyncConnector(username+"@"+RSYNCServer, cmdOutput)
+	err = syncWithNativeRsync(context.Background(), connect, sourceFolder, destFolder, absFileListing, cmdOutput)
+	if isSshConnectionFailure(err) {
+		log.Printf("ssh could not connect or log in to %s (see ssh's message above). If you use Kerberos, make sure you have a valid ticket: kinit %s", RSYNCServer, username)
 	}
-
-	cmd := buildRsyncCmd(rsyncCmd, absFileListing, fullSourceFolderPath, serverConnectString)
-
-	// Show rsync's output
-	cmd.Stdout = cmdOutput
-	cmd.Stderr = cmdOutput
-	fmt.Fprintf(cmdOutput, "Running: %v.\n", cmd.Args)
-	err = cmd.Run()
 	return err
 }
 
-// Inspect the installed rsync binary
-func getRsyncCmd() (*RsyncCmd, error) {
-	path := "/usr/bin/rsync"
-	versionNumber, err := getRsyncVersion(path)
-	if err != nil {
-		return nil, err
-	}
-	stderrFlags, err := detectRsyncStderrSupport(path)
-	if err != nil {
-		return nil, err
-	}
-	return &RsyncCmd{
-		path, versionNumber, stderrFlags,
-	}, nil
+// isSshConnectionFailure reports whether ssh itself failed (exit status 255: connection or
+// authentication problem), as opposed to the remote rsync.
+func isSshConnectionFailure(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == 255
 }
 
-// Get rsync version
-func getRsyncVersion(rsyncPath string) (string, error) {
-	cmd := exec.Command(rsyncPath, "--version")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
+// sshRsyncConnector starts the remote rsync through the system's ssh binary.
+func sshRsyncConnector(target string, stderr io.Writer) rsyncConnector {
+	return func(ctx context.Context, remoteArgs []string) (io.ReadWriteCloser, error) {
+		return startCmdConn(exec.CommandContext(ctx, "ssh", target, remoteRsyncCommand(remoteArgs)), stderr)
 	}
-	version := string(output)
-
-	// Use a regular expression to find the version number.
-	// It will match the first occurrence of a string in the format "x.y.z" in the `version` string, where "x", "y", and "z" are one or more digits.
-	re := regexp.MustCompile(`\d+\.\d+\.\d+`)
-	versionNumber := re.FindString(version)
-	if versionNumber == "" {
-		return "", fmt.Errorf("could not find version number in rsync version string: %s", version)
-	}
-
-	return versionNumber, nil
-}
-
-// Detects if rsync supports --stderr and/or --msgs2stderr by parsing the output of rsync --help.
-// Returns two booleans: (supportsStderr, supportsMsgs2stderr)
-func detectRsyncStderrSupport(rsyncPath string) ([]string, error) {
-	cmd := exec.Command(rsyncPath, "--help")
-	output, err := cmd.Output()
-	if err != nil {
-		return []string{}, fmt.Errorf("error running /usr/bin/rsync --help: %v", err)
-	}
-	helpText := string(output)
-	if strings.Contains(helpText, "--stderr") {
-		return []string{"--stderr=error"}, nil
-	}
-	if strings.Contains(helpText, "--msgs2stderr") {
-		return []string{"-q", "--msgs2stderr"}, nil
-	}
-	return []string{}, nil
-}
-
-// Check rsync version and adjust command accordingly
-func buildRsyncCmd(rsyncCmd *RsyncCmd, absFileListing, fullSourceFolderPath, serverConnectString string) *exec.Cmd {
-	rsyncFlags := []string{"-e", "ssh", "-avx", "--progress"}
-	if absFileListing != "" {
-		rsyncFlags = append([]string{"-r", "--files-from", absFileListing}, rsyncFlags...)
-	}
-	rsyncFlags = append(rsyncFlags, rsyncCmd.StderrFlags...)
-
-	cmd := exec.Command(rsyncCmd.Path, append(rsyncFlags, fullSourceFolderPath, serverConnectString)...)
-	return cmd
 }
