@@ -1,0 +1,30 @@
+package datasetIngestor
+
+import (
+	"regexp"
+	"strings"
+)
+
+var windowsDriveFolder = regexp.MustCompile(`^\/([A-Z])\/`)
+
+/*
+windowsSyncPaths returns the local folder to read from and the destination folder on the
+fileserver for a Windows sourceFolder, which may be given as `C:\data\run1`, `C:/data/run1` or
+`/C/data/run1`.
+
+The local folder turns a leading "/C/" into "C:/". The destination keeps the mapping used by the
+previous scp based transfer: a drive letter written as "C:" is dropped, separators become "/".
+*/
+func windowsSyncPaths(datasetId string, sourceFolder string) (localSource string, destFolder string) {
+	localSource = windowsDriveFolder.ReplaceAllString(sourceFolder, "$1:/")
+
+	shortDatasetId := strings.Split(datasetId, "/")[1]
+	ss := strings.Split(sourceFolder, ":")
+	destFull := ss[len(ss)-1]
+	separator := "/"
+	if !strings.Contains(destFull, "/") {
+		separator = "\\"
+	}
+	destFolder = "archive/" + shortDatasetId + strings.Join(strings.Split(destFull, separator), "/")
+	return localSource, destFolder
+}
