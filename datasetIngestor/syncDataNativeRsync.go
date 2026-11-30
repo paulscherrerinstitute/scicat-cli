@@ -1,0 +1,274 @@
+package datasetIngestor
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/gokrazy/rsync/rsyncclient"
+	"github.com/kballard/go-shellquote"
+)
+
+// rsyncConnector starts `rsync <remoteArgs...>` on the fileserver and returns a bidirectional
+// stream to its stdin/stdout. Closing the stream must wait for the remote side to finish and
+// report its exit status.
+type rsyncConnector func(ctx context.Context, remoteArgs []string) (io.ReadWriteCloser, error)
+
+// remoteRsyncCommand renders the remote rsync invocation as a single shell command line, as ssh
+// passes it to the remote user's shell.
+func remoteRsyncCommand(remoteArgs []string) string {
+	return "rsync " + shellquote.Join(remoteArgs...)
+}
+
+// rsyncBatch is one rsync run: all sources are copied (recursively) into dest.
+type rsyncBatch struct {
+	sources []string // local paths
+	dest    string   // remote path, with trailing slash
+}
+
+// rsyncPlan describes how a (possibly file-list restricted) folder is copied to the fileserver.
+type rsyncPlan struct {
+	// skeletonDirs are the folders (relative to the source folder, slash separated) that must
+	// exist on the fileserver before the batches can run. Empty when copying a whole folder.
+	skeletonDirs []string
+	batches      []rsyncBatch
+}
+
+/*
+planRsyncTransfer works out how to copy sourceFolder to destFolder on the fileserver.
+
+The pure-Go rsync client does not support --files-from or --relative, and it ignores
+include/exclude filters when sending. A file listing is therefore emulated: entries are grouped
+by their parent folder, every group is copied into the matching remote folder in one rsync run,
+and the parent folders themselves are created beforehand (see skeletonDirs).
+*/
+func planRsyncTransfer(sourceFolder, destFolder, absFileListing string) (rsyncPlan, error) {
+	destFolder = strings.TrimSuffix(destFolder, "/")
+	wholeFolder := rsyncPlan{batches: []rsyncBatch{{
+		// trailing slash: copy the *contents* of sourceFolder
+		sources: []string{strings.TrimSuffix(sourceFolder, string(filepath.Separator)) + string(filepath.Separator)},
+		dest:    destFolder + "/",
+	}}}
+	if absFileListing == "" {
+		return wholeFolder, nil
+	}
+
+	lines, err := readLines(absFileListing)
+	if err != nil {
+		return rsyncPlan{}, fmt.Errorf("could not read filelist %s: %w", absFileListing, err)
+	}
+
+	var parents []string
+	byParent := map[string][]string{}
+	seenEntry := map[string]bool{}
+	skeleton := map[string]bool{}
+	for _, line := range lines {
+		entry, ok := cleanFileListEntry(line)
+		if entry == "." {
+			// the source folder itself (".", "./", "/"): as with --files-from, copy everything
+			return wholeFolder, nil
+		}
+		if !ok || seenEntry[entry] {
+			continue
+		}
+		seenEntry[entry] = true
+		parent := path.Dir(entry)
+		if _, exists := byParent[parent]; !exists {
+			parents = append(parents, parent)
+		}
+		byParent[parent] = append(byParent[parent], entry)
+		for dir := parent; dir != "."; dir = path.Dir(dir) {
+			skeleton[dir] = true
+		}
+	}
+
+	plan := rsyncPlan{}
+	for dir := range skeleton {
+		plan.skeletonDirs = append(plan.skeletonDirs, dir)
+	}
+	sort.Strings(plan.skeletonDirs)
+
+	for _, parent := range parents {
+		batch := rsyncBatch{dest: destFolder + "/"}
+		if parent != "." {
+			batch.dest = destFolder + "/" + parent + "/"
+		}
+		for _, entry := range byParent[parent] {
+			// no trailing slash: a listed folder is copied as a folder (recursively)
+			batch.sources = append(batch.sources, filepath.Join(sourceFolder, filepath.FromSlash(entry)))
+		}
+		plan.batches = append(plan.batches, batch)
+	}
+	return plan, nil
+}
+
+// cleanFileListEntry normalises one line of a file listing to a clean, slash separated path
+// relative to the source folder. Like rsync's --files-from, blank lines and lines starting with
+// '#' or ';' are ignored, and leading slashes are dropped. The source folder itself is ".".
+func cleanFileListEntry(line string) (entry string, ok bool) {
+	line = strings.TrimRight(line, "\r")
+	if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		return "", false
+	}
+	entry = path.Clean("/" + filepath.ToSlash(line))[1:] // also resolves (and confines) ".."
+	if entry == "" {
+		entry = "."
+	}
+	return entry, true
+}
+
+/*
+syncWithNativeRsync copies sourceFolder (or only the entries listed in absFileListing) to
+destFolder on the fileserver, using the rsync protocol implementation compiled into this binary.
+No local rsync installation is required; the fileserver runs its own rsync.
+*/
+func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, sourceFolder, destFolder, absFileListing string, out io.Writer) error {
+	plan, err := planRsyncTransfer(sourceFolder, destFolder, absFileListing)
+	if err != nil {
+		return err
+	}
+
+	client, err := rsyncclient.New(
+		// unlike the previous `rsync -avx`, without --one-file-system: the client does not support
+		// it, so mount points inside sourceFolder are copied too
+		[]string{"--archive", "--verbose", "--progress"},
+		rsyncclient.WithSender(),
+		rsyncclient.WithStderr(nopWriteCloser{out}),
+	)
+	if err != nil {
+		return fmt.Errorf("could not set up rsync client: %w", err)
+	}
+
+	runBatch := func(b rsyncBatch) error {
+		remoteArgs := client.ServerCommandOptions(b.dest)
+		fmt.Fprintf(out, "Copying %s to %s\n", strings.Join(b.sources, ", "), b.dest)
+		conn, err := connect(ctx, remoteArgs)
+		if err != nil {
+			return fmt.Errorf("could not start rsync on the fileserver: %w", err)
+		}
+		_, runErr := client.Run(ctx, conn, append([]string(nil), b.sources...))
+		closeErr := conn.Close()
+		if runErr != nil {
+			if closeErr != nil {
+				// keep both: closeErr carries e.g. ssh's exit status, often the actual cause
+				return fmt.Errorf("rsync transfer to %s failed: %w (remote: %w)", b.dest, runErr, closeErr)
+			}
+			return fmt.Errorf("rsync transfer to %s failed: %w", b.dest, runErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("rsync on the fileserver failed: %w", closeErr)
+		}
+		return nil
+	}
+
+	var skeleton *rsyncBatch
+	if len(plan.skeletonDirs) > 0 {
+		tmp, err := os.MkdirTemp("", "scicat-dirs-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if err := buildSkeleton(tmp, sourceFolder, plan.skeletonDirs); err != nil {
+			return err
+		}
+		skeleton = &rsyncBatch{sources: []string{tmp + string(filepath.Separator)}, dest: strings.TrimSuffix(destFolder, "/") + "/"}
+		// create the parent folders of the listed entries on the fileserver
+		if err := runBatch(*skeleton); err != nil {
+			return err
+		}
+	}
+
+	for _, b := range plan.batches {
+		if err := runBatch(b); err != nil {
+			return err
+		}
+	}
+
+	if skeleton != nil {
+		// copying the entries changed the modification times of their parent folders on the
+		// fileserver: sync the (file-less) folder tree once more to restore them
+		if err := runBatch(*skeleton); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// buildSkeleton creates the given folders (relative, slash separated) below root, copying the
+// permissions and modification times of the corresponding folders in sourceFolder.
+func buildSkeleton(root, sourceFolder string, dirs []string) error {
+	for _, dir := range dirs {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o700); err != nil {
+			return err
+		}
+	}
+	// set attributes only once all folders exist (creating a subfolder changes a folder's mtime);
+	// root itself stands in for sourceFolder
+	for _, dir := range append([]string{"."}, dirs...) {
+		fi, err := os.Stat(filepath.Join(sourceFolder, filepath.FromSlash(dir)))
+		if err != nil {
+			return fmt.Errorf("filelist entry's parent folder is not accessible: %w", err)
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("filelist entry's parent %s is not a folder", fi.Name())
+		}
+		target := filepath.Join(root, filepath.FromSlash(dir))
+		if err := os.Chmod(target, fi.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+		if err := os.Chtimes(target, fi.ModTime(), fi.ModTime()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// cmdConn exposes a running command's stdin/stdout as a connection.
+type cmdConn struct {
+	io.Reader
+	stdin     io.WriteCloser
+	cmd       *exec.Cmd
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func startCmdConn(cmd *exec.Cmd, stderr io.Writer) (*cmdConn, error) {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("could not run %s: %w", cmd.Path, err)
+	}
+	return &cmdConn{Reader: stdout, stdin: stdin, cmd: cmd}, nil
+}
+
+func (c *cmdConn) Write(p []byte) (int, error) { return c.stdin.Write(p) }
+
+// Close closes stdin and waits for the command to exit. Safe to call more than once.
+func (c *cmdConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.stdin.Close()
+		// after a failed run the remote rsync may still be sending: read its output until it exits,
+		// or it blocks on the full pipe and Wait never returns
+		io.Copy(io.Discard, c.Reader)
+		c.closeErr = c.cmd.Wait()
+	})
+	return c.closeErr
+}
