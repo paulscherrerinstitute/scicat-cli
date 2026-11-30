@@ -22,7 +22,7 @@ func SyncLocalDataToFileserver(datasetId string, user map[string]string, RSYNCSe
 	shortDatasetId := strings.Split(datasetId, "/")[1]
 	destFolder := "archive/" + shortDatasetId + sourceFolder
 	connect := sshRsyncConnector(username+"@"+RSYNCServer, cmdOutput)
-	err = syncWithNativeRsync(context.Background(), connect, sourceFolder, destFolder, absFileListing, cmdOutput)
+	err = syncWithNativeRsync(context.Background(), connect, unixRsyncFlags, sourceFolder, destFolder, absFileListing, cmdOutput)
 	if isSshConnectionFailure(err) {
 		log.Printf("ssh could not connect or log in to %s (see ssh's message above). If you use Kerberos, make sure you have a valid ticket: kinit %s", RSYNCServer, username)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gokrazy/rsync/rsyncclient"
 	"github.com/kballard/go-shellquote"
+	"golang.org/x/crypto/ssh"
 )
 
 // rsyncConnector starts `rsync <remoteArgs...>` on the fileserver and returns a bidirectional
@@ -52,8 +53,7 @@ and the parent folders themselves are created beforehand (see skeletonDirs).
 func planRsyncTransfer(sourceFolder, destFolder, absFileListing string) (rsyncPlan, error) {
 	destFolder = strings.TrimSuffix(destFolder, "/")
 	wholeFolder := rsyncPlan{batches: []rsyncBatch{{
-		// trailing slash: copy the *contents* of sourceFolder
-		sources: []string{strings.TrimSuffix(sourceFolder, string(filepath.Separator)) + string(filepath.Separator)},
+		sources: []string{contentsOf(sourceFolder)},
 		dest:    destFolder + "/",
 	}}}
 	if absFileListing == "" {
@@ -124,21 +124,34 @@ func cleanFileListEntry(line string) (entry string, ok bool) {
 	return entry, true
 }
 
+// contentsOf appends the trailing slash that makes rsync copy the *contents* of a folder rather
+// than the folder itself. The rsync client only recognises '/', also on Windows.
+func contentsOf(folder string) string {
+	return strings.TrimRight(folder, `/\`) + "/"
+}
+
+// rsync options for the transfer. On Windows, permissions and owners are not meaningful (all
+// files would arrive world-writable), so the fileserver's defaults apply instead, as with scp.
+var (
+	// unlike the previous `rsync -avx`, without --one-file-system: the client does not support it,
+	// so mount points inside the source folder are copied too
+	unixRsyncFlags    = []string{"--archive", "--verbose", "--progress"}
+	windowsRsyncFlags = []string{"--recursive", "--links", "--times", "--verbose", "--progress"}
+)
+
 /*
 syncWithNativeRsync copies sourceFolder (or only the entries listed in absFileListing) to
 destFolder on the fileserver, using the rsync protocol implementation compiled into this binary.
 No local rsync installation is required; the fileserver runs its own rsync.
 */
-func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, sourceFolder, destFolder, absFileListing string, out io.Writer) error {
+func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, rsyncFlags []string, sourceFolder, destFolder, absFileListing string, out io.Writer) error {
 	plan, err := planRsyncTransfer(sourceFolder, destFolder, absFileListing)
 	if err != nil {
 		return err
 	}
 
 	client, err := rsyncclient.New(
-		// unlike the previous `rsync -avx`, without --one-file-system: the client does not support
-		// it, so mount points inside sourceFolder are copied too
-		[]string{"--archive", "--verbose", "--progress"},
+		rsyncFlags,
 		rsyncclient.WithSender(),
 		rsyncclient.WithStderr(nopWriteCloser{out}),
 	)
@@ -178,7 +191,7 @@ func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, sourceFold
 		if err := buildSkeleton(tmp, sourceFolder, plan.skeletonDirs); err != nil {
 			return err
 		}
-		skeleton = &rsyncBatch{sources: []string{tmp + string(filepath.Separator)}, dest: strings.TrimSuffix(destFolder, "/") + "/"}
+		skeleton = &rsyncBatch{sources: []string{contentsOf(tmp)}, dest: strings.TrimSuffix(destFolder, "/") + "/"}
 		// create the parent folders of the listed entries on the fileserver
 		if err := runBatch(*skeleton); err != nil {
 			return err
@@ -269,6 +282,54 @@ func (c *cmdConn) Close() error {
 		// or it blocks on the full pipe and Wait never returns
 		io.Copy(io.Discard, c.Reader)
 		c.closeErr = c.cmd.Wait()
+	})
+	return c.closeErr
+}
+
+// sshSessionConnector starts the remote rsync in a session of an established pure-Go ssh
+// connection (used on Windows, where no ssh binary can be assumed).
+func sshSessionConnector(client *ssh.Client, stderr io.Writer) rsyncConnector {
+	return func(ctx context.Context, remoteArgs []string) (io.ReadWriteCloser, error) {
+		session, err := client.NewSession()
+		if err != nil {
+			return nil, fmt.Errorf("could not open ssh session: %w", err)
+		}
+		stdin, err := session.StdinPipe()
+		if err != nil {
+			session.Close()
+			return nil, err
+		}
+		stdout, err := session.StdoutPipe()
+		if err != nil {
+			session.Close()
+			return nil, err
+		}
+		session.Stderr = stderr
+		if err := session.Start(remoteRsyncCommand(remoteArgs)); err != nil {
+			session.Close()
+			return nil, fmt.Errorf("could not run rsync on the fileserver: %w", err)
+		}
+		return &sessionConn{Reader: stdout, stdin: stdin, session: session}, nil
+	}
+}
+
+// sessionConn exposes a running ssh session's stdin/stdout as a connection.
+type sessionConn struct {
+	io.Reader
+	stdin     io.WriteCloser
+	session   *ssh.Session
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (c *sessionConn) Write(p []byte) (int, error) { return c.stdin.Write(p) }
+
+// Close closes stdin and waits for the remote command to exit. Safe to call more than once.
+func (c *sessionConn) Close() error {
+	c.closeOnce.Do(func() {
+		c.stdin.Close()
+		c.closeErr = c.session.Wait()
+		c.session.Close()
 	})
 	return c.closeErr
 }
