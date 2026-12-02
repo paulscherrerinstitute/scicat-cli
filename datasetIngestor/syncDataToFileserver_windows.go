@@ -3,8 +3,9 @@ package datasetIngestor
 
 import (
 	"context"
-	"errors"
 	"io"
+	"os"
+	"strings"
 )
 
 // copies data from a local machine to a fileserver using the rsync protocol. The rsync client is
@@ -23,12 +24,28 @@ func SyncLocalDataToFileserver(datasetId string, user map[string]string, RSYNCSe
 	return syncWithNativeRsync(context.Background(), connect, windowsRsyncFlags, localSource, destFolder, absFileListing, commandOutput)
 }
 
-// RetrieveFromFileserver is not available on Windows yet.
+// RetrieveFromFileserver copies a retrieved dataset (retrieve/<dataset id>/ on the fileserver) into
+// destFolder, with the rsync client compiled into this binary over the pure-Go ssh client.
 func RetrieveFromFileserver(datasetId string, user map[string]string, RSYNCServer string, destFolder string, commandOutput io.Writer) error {
-	return errors.New("retrieving datasets is not supported on Windows yet")
+	shortDatasetId := strings.Split(datasetId, "/")[1]
+	c, err := NewDumbClient(user["username"], user["password"], RSYNCServer)
+	if err != nil {
+		return err
+	}
+	defer c.SshClient.Close()
+
+	connect := sshSessionConnector(c.SshClient, commandOutput)
+	return receiveWithNativeRsync(context.Background(), connect, windowsRetrieveRsyncFlags, "retrieve/"+shortDatasetId+"/", destFolder, commandOutput)
 }
 
-// ListRetrieveFolder is not available on Windows yet.
-func ListRetrieveFolder(username string, RSYNCServer string) ([]byte, error) {
-	return nil, errors.New("listing retrievable datasets is not supported on Windows yet")
+// ListRetrieveFolder lists retrieve/ on the fileserver in the format of `rsync --list-only`, with
+// the rsync client compiled into this binary over the pure-Go ssh client.
+func ListRetrieveFolder(user map[string]string, RSYNCServer string) ([]byte, error) {
+	c, err := NewDumbClient(user["username"], user["password"], RSYNCServer)
+	if err != nil {
+		return nil, err
+	}
+	defer c.SshClient.Close()
+
+	return listWithNativeRsync(context.Background(), sshSessionConnector(c.SshClient, os.Stderr), "retrieve/", os.Stderr)
 }

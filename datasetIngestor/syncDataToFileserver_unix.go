@@ -49,7 +49,8 @@ func RetrieveFromFileserver(datasetId string, user map[string]string, RSYNCServe
 
 // ListRetrieveFolder lists retrieve/ on the fileserver in the format of `rsync --list-only`, with
 // the rsync client compiled into this binary over the system's ssh binary.
-func ListRetrieveFolder(username string, RSYNCServer string) ([]byte, error) {
+func ListRetrieveFolder(user map[string]string, RSYNCServer string) ([]byte, error) {
+	username := user["username"]
 	connect := sshRsyncConnector(username+"@"+RSYNCServer, os.Stderr)
 	listing, err := listWithNativeRsync(context.Background(), connect, "retrieve/", os.Stderr)
 	if isSshConnectionFailure(err) {
