@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/fatih/color"
 	"github.com/paulscherrerinstitute/scicat-cli/v3/cmd/cliutils"
+	"github.com/paulscherrerinstitute/scicat-cli/v3/datasetIngestor"
 	"github.com/paulscherrerinstitute/scicat-cli/v3/datasetUtils"
 	"github.com/spf13/cobra"
 )
@@ -47,31 +47,21 @@ For further help see "` + cliutils.MANUAL + `"`,
 			Timeout:   10 * time.Second}
 
 		// internal functions
-		assembleRsyncCommands := func(username string, datasetDetails []datasetUtils.Dataset, destinationPath string) ([]string, []string) {
-			batchCommands := make([]string, len(datasetDetails))
-			destinationFolders := make([]string, len(datasetDetails))
+		destinationFolders := func(datasetDetails []datasetUtils.Dataset, destinationPath string) []string {
+			folders := make([]string, len(datasetDetails))
 			for i, dataset := range datasetDetails {
-				shortDatasetId := strings.Split(dataset.Pid, "/")[1]
-				fullDest := destinationPath + dataset.SourceFolder
-				command := "mkdir -p " + fullDest + ";" + "/usr/bin/rsync -av -e 'ssh -o StrictHostKeyChecking=no' " + username + "@" + RSYNCServer + ":retrieve/" + shortDatasetId + "/ " + fullDest
-				batchCommands[i] = command
-				destinationFolders[i] = fullDest
+				folders[i] = destinationPath + dataset.SourceFolder
 			}
-			return batchCommands, destinationFolders
+			return folders
 		}
 
-		executeCommands := func(batchCommands []string) {
+		// copies with the rsync client built into this binary: no local rsync needed (macOS ships
+		// the incompatible openrsync)
+		retrieveDatasets := func(user map[string]string, datasetDetails []datasetUtils.Dataset, folders []string) {
 			log.Printf("\n\n\n====== Starting transfer of dataset files: \n\n")
-			for _, batchCommand := range batchCommands {
-				cmd := exec.Command("/bin/sh", "-c", batchCommand)
-				cmd.Stdout = os.Stdout
-				cmd.Stderr = os.Stderr
-				//log.Printf("Running %v.\n", cmd.Args)
-				log.Printf("\n=== Transfer command: %s.\n", batchCommand)
-
-				err := cmd.Run()
-
-				if err != nil {
+			for i, dataset := range datasetDetails {
+				log.Printf("\n=== Retrieving %s to %s\n", dataset.Pid, folders[i])
+				if err := datasetIngestor.RetrieveFromFileserver(dataset.Pid, user, RSYNCServer, folders[i], os.Stdout); err != nil {
 					log.Fatal(err)
 				}
 			}
@@ -182,7 +172,7 @@ For further help see "` + cliutils.MANUAL + `"`,
 			log.Fatal(err)
 		}
 
-		datasetList, err := datasetUtils.GetAvailableDatasets(user["username"], RSYNCServer, datasetId)
+		datasetList, err := datasetUtils.GetAvailableDatasets(user["username"], RSYNCServer, datasetId, datasetIngestor.ListRetrieveFolder)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -210,9 +200,7 @@ For further help see "` + cliutils.MANUAL + `"`,
 			}
 		}
 
-		// assemble rsync commands to be submitted
-		batchCommands, destinationFolders := assembleRsyncCommands(user["username"], datasetDetails, destinationPath)
-		// log.Printf("%v\n", batchCommands)
+		folders := destinationFolders(datasetDetails, destinationPath)
 
 		if !retrieveFlag {
 			color.Set(color.FgRed)
@@ -220,9 +208,9 @@ For further help see "` + cliutils.MANUAL + `"`,
 			log.Printf("Use the --retrieve flag to actually retrieve datasets.")
 			color.Unset()
 		} else {
-			executeCommands(batchCommands)
+			retrieveDatasets(user, datasetDetails, folders)
 			if !nochksumFlag {
-				checkSumVerification(destinationFolders)
+				checkSumVerification(folders)
 			}
 		}
 	},
