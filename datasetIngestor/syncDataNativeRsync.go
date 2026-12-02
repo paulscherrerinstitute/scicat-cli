@@ -215,8 +215,12 @@ func rsyncRunError(remotePath string, runErr, closeErr error) error {
 	return nil
 }
 
-// rsync options for retrieving data, as the previous `rsync -av`.
-var retrieveRsyncFlags = []string{"--archive", "--verbose"}
+// rsync options for retrieving data: as the previous `rsync -av`, and on Windows without
+// permissions, owners and symlinks (creating symlinks needs special rights there).
+var (
+	retrieveRsyncFlags        = []string{"--archive", "--verbose"}
+	windowsRetrieveRsyncFlags = []string{"--recursive", "--times", "--verbose"}
+)
 
 /*
 receiveWithNativeRsync copies the contents of remoteFolder on the fileserver into the local
