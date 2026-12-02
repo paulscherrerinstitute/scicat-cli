@@ -253,3 +253,69 @@ func TestCmdConnCloseDrainsOutput(t *testing.T) {
 		t.Fatal("Close() did not return")
 	}
 }
+
+// Retrieval: the built-in client receives from a real GNU rsync server (running in a temporary
+// "home" with a retrieve/ folder, like the fileserver).
+func TestReceiveAndListWithNativeRsync(t *testing.T) {
+	rsyncPath := gnuRsync(t)
+
+	home := t.TempDir()
+	fileTime := time.Date(2022, 5, 6, 7, 8, 9, 0, time.UTC)
+	ids := []string{"0ab9ba4a-9e70-4ff4-b5b2-e8f5f3e7a5c1", "1bc0cb5b-0f81-4005-a6c3-f9a6a4f8b6d2"}
+	writeTestFile(t, filepath.Join(home, "retrieve", ids[0], "a.txt"), "first a", fileTime)
+	writeTestFile(t, filepath.Join(home, "retrieve", ids[0], "sub dir", "b.txt"), "first b", fileTime)
+	writeTestFile(t, filepath.Join(home, "retrieve", ids[1], "c.txt"), "second c", fileTime)
+
+	connect := func(ctx context.Context, remoteArgs []string) (io.ReadWriteCloser, error) {
+		cmd := exec.CommandContext(ctx, rsyncPath, remoteArgs...)
+		cmd.Dir = home
+		return startCmdConn(cmd, io.Discard)
+	}
+
+	t.Run("list", func(t *testing.T) {
+		listing, err := listWithNativeRsync(context.Background(), connect, "retrieve/", io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			if !strings.Contains(string(listing), " "+id+"\n") {
+				t.Errorf("listing lacks %s:\n%s", id, listing)
+			}
+		}
+		if !strings.HasPrefix(string(listing), "d") {
+			t.Errorf("unexpected listing format:\n%s", listing)
+		}
+	})
+
+	// two datasets into two folders: receiving must not confine the process to the first folder
+	t.Run("receive", func(t *testing.T) {
+		dests := []string{filepath.Join(t.TempDir(), "first", "deep"), filepath.Join(t.TempDir(), "second")}
+		for i, id := range ids {
+			var out bytes.Buffer
+			if err := receiveWithNativeRsync(context.Background(), connect, retrieveRsyncFlags, "retrieve/"+id, dests[i], &out); err != nil {
+				t.Fatalf("retrieving %s failed: %v\n%s", id, err, out.String())
+			}
+		}
+		if got, want := listTree(t, dests[0]), []string{"./", "a.txt", "sub dir/", "sub dir/b.txt"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("first dataset: got %q, want %q", got, want)
+		}
+		if got, want := listTree(t, dests[1]), []string{"./", "c.txt"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("second dataset: got %q, want %q", got, want)
+		}
+		content, err := os.ReadFile(filepath.Join(dests[0], "sub dir", "b.txt"))
+		if err != nil || string(content) != "first b" {
+			t.Errorf("unexpected content %q (err %v)", content, err)
+		}
+		fi, err := os.Stat(filepath.Join(dests[1], "c.txt"))
+		if err != nil || !fi.ModTime().Equal(fileTime) {
+			t.Errorf("c.txt: modification time not kept (%v, err %v)", fi, err)
+		}
+	})
+
+	t.Run("missing dataset", func(t *testing.T) {
+		err := receiveWithNativeRsync(context.Background(), connect, retrieveRsyncFlags, "retrieve/does-not-exist", t.TempDir(), io.Discard)
+		if err == nil {
+			t.Error("retrieving a missing dataset succeeded")
+		}
+	})
+}
