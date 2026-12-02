@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,5 +226,53 @@ func TestSessionConnCloseDrainsOutput(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close() did not return")
+	}
+}
+
+// End-to-end test of the Windows retrieve path: listing and downloading over sessions of the
+// pure-Go ssh client, with the Windows rsync flags.
+func TestRetrieveOverSshSession(t *testing.T) {
+	rsyncPath := gnuRsync(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("the in-process test server needs a POSIX rsync")
+	}
+
+	home := t.TempDir()
+	id := "0ab9ba4a-9e70-4ff4-b5b2-e8f5f3e7a5c1"
+	fileTime := time.Date(2023, 1, 2, 3, 4, 5, 0, time.UTC)
+	writeTestFile(t, filepath.Join(home, "retrieve", id, "a.txt"), "content a", fileTime)
+	writeTestFile(t, filepath.Join(home, "retrieve", id, "sub dir", "b.txt"), "content b", fileTime)
+	// symlinks need special rights on Windows: they are not retrieved there
+	if err := os.Symlink("a.txt", filepath.Join(home, "retrieve", id, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	addr := startTestSshServer(t, "secret", rsyncPath, home)
+
+	c, err := NewDumbClient("user", "secret", addr)
+	if err != nil {
+		t.Fatalf("ssh login failed: %v", err)
+	}
+	defer c.SshClient.Close()
+	connect := sshSessionConnector(c.SshClient, io.Discard)
+
+	listing, err := listWithNativeRsync(context.Background(), connect, "retrieve/", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(listing), " "+id+"\n") {
+		t.Errorf("listing lacks %s:\n%s", id, listing)
+	}
+
+	dest := filepath.Join(t.TempDir(), "retrieved", "data")
+	var out bytes.Buffer
+	if err := receiveWithNativeRsync(context.Background(), connect, windowsRetrieveRsyncFlags, "retrieve/"+id, dest, &out); err != nil {
+		t.Fatalf("retrieve failed: %v\n%s", err, out.String())
+	}
+	if got, want := listTree(t, dest), []string{"./", "a.txt", "sub dir/", "sub dir/b.txt"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	fi, err := os.Stat(filepath.Join(dest, "sub dir", "b.txt"))
+	if err != nil || !fi.ModTime().Equal(fileTime) {
+		t.Errorf("b.txt: modification time not kept (%v, err %v)", fi, err)
 	}
 }
