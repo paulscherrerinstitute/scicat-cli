@@ -2,11 +2,7 @@ package datasetUtils
 
 import (
 	"fmt"
-	"os/exec"
-	"regexp"
 	"strings"
-
-	version "github.com/mcuadros/go-version"
 )
 
 const DatasetIdPrefix = "20.500.11935"
@@ -17,20 +13,21 @@ GetAvailableDatasets retrieves a list of available datasets from a remote RSYNC 
 Parameters:
 - username: The username to use when connecting to the RSYNC server.
 - RSYNCServer: The address of the RSYNC server to connect to.
+- listRetrieveFolder: Lists retrieve/ on the RSYNC server (see RetrieveFolderLister).
 - singleDatasetId: An optional parameter. If provided, the function will return a list containing only this dataset ID. If the ID does not start with "20.500.11935", this prefix will be added. If this parameter is an empty string, the function will retrieve a list of all available datasets from the RSYNC server.
 
-The function first checks if a singleDatasetId is provided. If so, it adds it to the dataset list, with the necessary prefix if needed. If not, it connects to the RSYNC server and retrieves a list of all available datasets. The function checks the version of rsync and adjusts the command accordingly. It then parses the output, adding each dataset ID to the list.
+The function first checks if a singleDatasetId is provided. If so, it adds it to the dataset list, with the necessary prefix if needed. If not, it connects to the RSYNC server and retrieves a list of all available datasets. It then parses the listing, adding each dataset ID to the list.
 
 Returns:
 - A slice of strings, where each string is a dataset ID.
 */
-func GetAvailableDatasets(username string, RSYNCServer string, singleDatasetId string) ([]string, error) {
+func GetAvailableDatasets(username string, RSYNCServer string, singleDatasetId string, listRetrieveFolder RetrieveFolderLister) ([]string, error) {
 	datasetList := make([]string, 0)
 	if singleDatasetId != "" {
 		datasetList = append(datasetList, formatDatasetId(singleDatasetId))
 	} else {
 		printMessage(RSYNCServer)
-		datasets, err := fetchDatasetsFromServer(username, RSYNCServer)
+		datasets, err := fetchDatasetsFromServer(username, RSYNCServer, listRetrieveFolder)
 		if err != nil {
 			return nil, err
 		}
@@ -46,26 +43,15 @@ func formatDatasetId(datasetId string) string {
 	return DatasetIdPrefix + "/" + datasetId
 }
 
-func fetchDatasetsFromServer(username string, RSYNCServer string) ([]string, error) {
-	versionNumber, err := getRsyncVersion()
-	if err != nil {
-		return nil, fmt.Errorf("error getting rsync version: %w", err)
-	}
+// RetrieveFolderLister lists retrieve/ on the fileserver in the format of `rsync --list-only`.
+type RetrieveFolderLister func(username string, RSYNCServer string) ([]byte, error)
 
-	cmd := buildRsyncCommand(username, RSYNCServer, versionNumber)
-	out, err := cmd.Output()
+func fetchDatasetsFromServer(username string, RSYNCServer string, listRetrieveFolder RetrieveFolderLister) ([]string, error) {
+	out, err := listRetrieveFolder(username, RSYNCServer)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("could not list the datasets on %s: %w", RSYNCServer, err)
 	}
-
 	return parseRsyncOutput(out), nil
-}
-
-func buildRsyncCommand(username string, RSYNCServer string, versionNumber string) *exec.Cmd {
-	if version.Compare(versionNumber, "3.2.3", ">=") {
-		return exec.Command("rsync", "-e", "ssh", "--list-only", username+"@"+RSYNCServer+":retrieve/")
-	}
-	return exec.Command("rsync", "-e", "ssh -q", "--list-only", username+"@"+RSYNCServer+":retrieve/")
 }
 
 func parseRsyncOutput(output []byte) []string {
@@ -78,25 +64,6 @@ func parseRsyncOutput(output []byte) []string {
 		}
 	}
 	return datasets
-}
-
-// Get rsync version
-var getRsyncVersion = func() (string, error) {
-	cmd := exec.Command("/usr/bin/rsync", "--version")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	version := string(output)
-
-	// Use a regular expression to find the version number
-	re := regexp.MustCompile(`\d+\.\d+\.\d+`)
-	versionNumber := re.FindString(version)
-	if versionNumber == "" {
-		return "", fmt.Errorf("could not find version number in rsync version string: %s", version)
-	}
-
-	return versionNumber, nil
 }
 
 func printMessage(RSYNCServer string) {

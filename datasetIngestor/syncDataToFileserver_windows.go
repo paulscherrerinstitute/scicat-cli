@@ -3,6 +3,7 @@ package datasetIngestor
 
 import (
 	"context"
+	"errors"
 	"io"
 )
 
@@ -20,4 +21,14 @@ func SyncLocalDataToFileserver(datasetId string, user map[string]string, RSYNCSe
 
 	connect := sshSessionConnector(c.SshClient, commandOutput)
 	return syncWithNativeRsync(context.Background(), connect, windowsRsyncFlags, localSource, destFolder, absFileListing, commandOutput)
+}
+
+// RetrieveFromFileserver is not available on Windows yet.
+func RetrieveFromFileserver(datasetId string, user map[string]string, RSYNCServer string, destFolder string, commandOutput io.Writer) error {
+	return errors.New("retrieving datasets is not supported on Windows yet")
+}
+
+// ListRetrieveFolder is not available on Windows yet.
+func ListRetrieveFolder(username string, RSYNCServer string) ([]byte, error) {
+	return nil, errors.New("listing retrievable datasets is not supported on Windows yet")
 }
