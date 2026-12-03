@@ -61,3 +61,22 @@ func TestWindowsSyncPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsRetrieveFolder(t *testing.T) {
+	tests := []struct {
+		destination  string
+		sourceFolder string
+		want         string
+	}{
+		{`C:\Users\jdoe\retrieved`, "/sls/data/run1", "C:/Users/jdoe/retrieved/sls/data/run1"},
+		{`C:\Users\jdoe\retrieved\`, `C:\data\run1`, "C:/Users/jdoe/retrieved/data/run1"},
+		{`D:/retrieved`, "d:/data/run2", "D:/retrieved/data/run2"},
+		{`D:/retrieved`, "/C/data/run3", "D:/retrieved/C/data/run3"},
+		{`relative\folder`, "/data/with space", "relative/folder/data/with space"},
+	}
+	for _, tt := range tests {
+		if got := WindowsRetrieveFolder(tt.destination, tt.sourceFolder); got != tt.want {
+			t.Errorf("WindowsRetrieveFolder(%q, %q) = %q, want %q", tt.destination, tt.sourceFolder, got, tt.want)
+		}
+	}
+}
