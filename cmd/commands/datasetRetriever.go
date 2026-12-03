@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"time"
 
@@ -73,18 +72,10 @@ For further help see "` + cliutils.MANUAL + `"`,
 		}
 
 		checkSumVerification := func(destinationFolders []string) {
-			// sed '/is_directory$/d' __checksum_filename_*__ |  awk -v FS='    ' '/^[^#]/{print $2,$1}' | sha1sum -c
 			log.Printf("\n\n\n====== Starting verification of check sums: \n\n")
 			for _, destination := range destinationFolders {
-				command := "cd " + destination + " ; sed '/is_directory$/d' __checksum_filename_*__ |  awk -v FS='    ' '/^[^#]/{print $2,$1}' | sha1sum -c"
-				cmd := exec.Command("/bin/sh", "-c", command)
-				cmd.Stdout = os.Stdout
-				cmd.Stderr = os.Stderr
-				// log.Printf("Running %v.\n", cmd.Args)
 				log.Printf("\n=== Checking files within %s.\n", destination)
-				err := cmd.Run()
-
-				if err != nil {
+				if err := datasetUtils.VerifyChecksumFiles(destination, os.Stdout); err != nil {
 					log.Fatal(err)
 				}
 			}
