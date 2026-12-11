@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -263,6 +264,34 @@ Only the top level is listed, as by `rsync --list-only host:folder/`: the rsync 
 the server's arguments here.
 */
 func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFolder string, out io.Writer) ([]byte, error) {
+	return listRemote(ctx, connect, []string{"--list-only", "--dirs"}, []string{"--dirs"}, remoteFolder, out)
+}
+
+/*
+remoteSymlinks returns the symlinks below remoteFolder on the fileserver, as paths relative to it
+(slash separated). Retrieving on Windows does not copy them.
+*/
+func remoteSymlinks(ctx context.Context, connect rsyncConnector, remoteFolder string, out io.Writer) ([]string, error) {
+	listing, err := listRemote(ctx, connect, []string{"--list-only", "--recursive", "--links"}, nil, remoteFolder, out)
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, line := range strings.Split(string(listing), "\n") {
+		// mode, size, date, time, name: the rsync client prints a symlink's mode as Go does ("L...")
+		m := listingLine.FindStringSubmatch(line)
+		if m != nil && (m[1][0] == 'L' || m[1][0] == 'l') {
+			links = append(links, m[2])
+		}
+	}
+	return links, nil
+}
+
+var listingLine = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\S+ (.+)$`)
+
+// listRemote lists remoteFolder on the fileserver with the given rsync client flags, adding
+// serverOptions to the server's arguments.
+func listRemote(ctx context.Context, connect rsyncConnector, clientFlags, serverOptions []string, remoteFolder string, out io.Writer) ([]byte, error) {
 	// the rsync client prints the listing to the os.Stdout it sees when it is created, and has no
 	// option to change that: hand it a pipe for that moment
 	r, w, err := os.Pipe()
@@ -273,7 +302,7 @@ func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFold
 	stdout := os.Stdout
 	os.Stdout = w
 	client, err := rsyncclient.New(
-		[]string{"--list-only", "--dirs"},
+		clientFlags,
 		rsyncclient.WithStderr(nopWriteCloser{out}),
 		rsyncclient.DontRestrict(),
 	)
@@ -291,7 +320,11 @@ func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFold
 	}()
 
 	remoteFolder = strings.TrimSuffix(remoteFolder, "/") + "/"
-	conn, err := connect(ctx, withServerOption(client.ServerCommandOptions(remoteFolder), "--dirs"))
+	serverArgs := client.ServerCommandOptions(remoteFolder)
+	for _, option := range serverOptions {
+		serverArgs = withServerOption(serverArgs, option)
+	}
+	conn, err := connect(ctx, serverArgs)
 	if err != nil {
 		w.Close()
 		return nil, fmt.Errorf("could not start rsync on the fileserver: %w", err)
