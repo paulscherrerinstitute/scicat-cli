@@ -49,18 +49,20 @@ For further help see "` + cliutils.MANUAL + `"`,
 		token, _ := cmd.Flags().GetString("token")
 		oidc, _ := cmd.Flags().GetBool("oidc")
 		showVersion, _ := cmd.Flags().GetBool("version")
+		noOnlineChecks, _ := cmd.Flags().GetBool("no-online-checks")
 
 		if datasetUtils.TestFlags != nil {
 			datasetUtils.TestFlags(map[string]interface{}{
-				"user":            userpass,
-				"token":           token,
-				"testenv":         testenvFlag,
-				"devenv":          devenvFlag,
-				"scicat-url":      scicatUrl,
-				"nonInteractive":  nonInteractiveFlag,
-				"deletionCode":    deletionCode,
-				"deletionMessage": deletionMessage,
-				"version":         showVersion,
+				"user":             userpass,
+				"token":            token,
+				"testenv":          testenvFlag,
+				"devenv":           devenvFlag,
+				"scicat-url":       scicatUrl,
+				"nonInteractive":   nonInteractiveFlag,
+				"deletionCode":     deletionCode,
+				"deletionMessage":  deletionMessage,
+				"version":          showVersion,
+				"no-online-checks": noOnlineChecks,
 			})
 			return
 		}
@@ -75,8 +77,12 @@ For further help see "` + cliutils.MANUAL + `"`,
 			log.Fatal(err)
 		}
 
-		datasetUtils.CheckForNewVersion(client, CMD, VERSION)
-		datasetUtils.CheckForServiceAvailability(client, testenvFlag, true)
+		if noOnlineChecks {
+			log.Println("Skipping version and service availability checks")
+		} else {
+			datasetUtils.CheckForNewVersion(client, CMD, VERSION)
+			datasetUtils.CheckForServiceAvailability(client, testenvFlag, true)
+		}
 
 		config := cliutils.InputEnvironmentConfig{
 			TestenvFlag: testenvFlag,
