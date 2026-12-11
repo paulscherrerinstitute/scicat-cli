@@ -36,9 +36,16 @@ var windowsDriveLetter = regexp.MustCompile(`^[A-Za-z]:`)
 WindowsRetrieveFolder returns the local folder a dataset is retrieved to on Windows: its
 sourceFolder below destinationPath, without a drive letter (`C:\data\run1` → <dest>/data/run1).
 Plain concatenation, as on other systems, would give an invalid path for datasets archived from
-Windows. The result uses "/", which Windows accepts.
+Windows. The result uses "/", which Windows accepts, also in a UNC path (`\\server\share` →
+//server/share).
 */
 func WindowsRetrieveFolder(destinationPath string, sourceFolder string) string {
 	sourceFolder = windowsDriveLetter.ReplaceAllString(sourceFolder, "")
-	return path.Join(strings.ReplaceAll(destinationPath, `\`, "/"), strings.ReplaceAll(sourceFolder, `\`, "/"))
+	destinationPath = strings.ReplaceAll(destinationPath, `\`, "/")
+	folder := path.Join(destinationPath, strings.ReplaceAll(sourceFolder, `\`, "/"))
+	if strings.HasPrefix(destinationPath, "//") {
+		// path.Join collapses the leading "//" of a UNC path
+		folder = "/" + folder
+	}
+	return folder
 }
