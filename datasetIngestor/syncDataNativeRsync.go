@@ -328,6 +328,9 @@ func (c *sessionConn) Write(p []byte) (int, error) { return c.stdin.Write(p) }
 func (c *sessionConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.stdin.Close()
+		// after a failed run the remote rsync may still be sending: read its output until it exits,
+		// or it blocks on the full channel window and Wait never returns
+		io.Copy(io.Discard, c.Reader)
 		c.closeErr = c.session.Wait()
 		c.session.Close()
 	})

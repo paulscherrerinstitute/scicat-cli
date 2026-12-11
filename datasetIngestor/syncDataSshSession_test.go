@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -194,5 +195,35 @@ func TestSshSessionConnectorExitStatus(t *testing.T) {
 	}
 	if err := conn.Close(); err != closeErr {
 		t.Errorf("second Close() = %v, want %v", err, closeErr)
+	}
+}
+
+// Close must return even if the remote command is still sending output nobody reads (as when the
+// rsync client gave up): more than the ssh channel window, which the server then blocks on.
+func TestSessionConnCloseDrainsOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the in-process test server needs a POSIX shell")
+	}
+	// the test server runs "rsync <args>" as "sh <args>"
+	addr := startTestSshServer(t, "secret", "sh", t.TempDir())
+	c, err := NewDumbClient("user", "secret", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.SshClient.Close()
+
+	conn, err := sshSessionConnector(c.SshClient, io.Discard)(context.Background(), []string{"-c", "head -c 8000000 /dev/zero"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- conn.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Close() = %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close() did not return")
 	}
 }
