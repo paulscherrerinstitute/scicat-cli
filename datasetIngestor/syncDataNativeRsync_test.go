@@ -341,3 +341,32 @@ func TestWithServerOption(t *testing.T) {
 	}()
 	withServerOption([]string{"--server", "--sender", "retrieve/"}, "--dirs")
 }
+
+func TestRemoteSymlinks(t *testing.T) {
+	rsyncPath := gnuRsync(t)
+
+	home := t.TempDir()
+	dataset := filepath.Join(home, "retrieve", "1234")
+	fileTime := time.Date(2022, 5, 6, 7, 8, 9, 0, time.UTC)
+	writeTestFile(t, filepath.Join(dataset, "run3", "data.h5"), "data", fileTime)
+	writeTestFile(t, filepath.Join(dataset, "with space.txt"), "text", fileTime)
+	for link, target := range map[string]string{"latest": "run3/data.h5", "run3/link dir": ".."} {
+		if err := os.Symlink(target, filepath.Join(dataset, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	connect := func(ctx context.Context, remoteArgs []string) (io.ReadWriteCloser, error) {
+		cmd := exec.CommandContext(ctx, rsyncPath, remoteArgs...)
+		cmd.Dir = home
+		return startCmdConn(cmd, io.Discard)
+	}
+	links, err := remoteSymlinks(context.Background(), connect, "retrieve/1234/", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(links)
+	if want := []string{"latest", "run3/link dir"}; !reflect.DeepEqual(links, want) {
+		t.Errorf("got %q, want %q", links, want)
+	}
+}
