@@ -285,6 +285,10 @@ func TestReceiveAndListWithNativeRsync(t *testing.T) {
 		if !strings.HasPrefix(string(listing), "d") {
 			t.Errorf("unexpected listing format:\n%s", listing)
 		}
+		// only the top level: not the files inside the datasets
+		if strings.Contains(string(listing), "a.txt") || strings.Contains(string(listing), "sub dir") {
+			t.Errorf("listing is recursive:\n%s", listing)
+		}
 	})
 
 	// two datasets into two folders: receiving must not confine the process to the first folder
@@ -318,4 +322,22 @@ func TestReceiveAndListWithNativeRsync(t *testing.T) {
 			t.Error("retrieving a missing dataset succeeded")
 		}
 	})
+}
+
+func TestWithServerOption(t *testing.T) {
+	args := []string{"--server", "--sender", "-r", ".", "retrieve/"}
+	got := withServerOption(args, "--dirs")
+	want := []string{"--server", "--sender", "-r", "--dirs", ".", "retrieve/"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if args[3] != "." {
+		t.Errorf("input modified: %q", args)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic for arguments without \".\"")
+		}
+	}()
+	withServerOption([]string{"--server", "--sender", "retrieve/"}, "--dirs")
 }
