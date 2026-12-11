@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"os"
-	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,38 +12,31 @@ import (
 )
 
 func TestGetAvailableDatasets(t *testing.T) {
-	// Mock getRsyncVersion
-	getRsyncVersion = func() (string, error) {
-		return "3.2.3", nil
-	}
-
 	// Test single dataset ID
 	datasetID := "12345"
 	expected := []string{DatasetIdPrefix + "/" + datasetID}
-	result, _ := GetAvailableDatasets("username", "rsyncserver", datasetID)
+	result, _ := GetAvailableDatasets("username", "rsyncserver", datasetID, nil)
 	assert.Equal(t, expected, result, "The two slices should be the same.")
 }
 
-func TestBuildRsyncCommand(t *testing.T) {
-	username := "testUser"
-	RSYNCServer := "testServer"
-	versionNumber := "3.2.3"
-
-	expectedCmd := exec.Command("rsync", "-e", "ssh", "--list-only", username+"@"+RSYNCServer+":retrieve/")
-	actualCmd := buildRsyncCommand(username, RSYNCServer, versionNumber)
-
-	// For slice comparison, a simple == operator won't work because Go does not allow it for slice types. So, reflect.DeepEqual is necessary.
-	if !reflect.DeepEqual(expectedCmd, actualCmd) {
-		t.Errorf("Expected command %v, but got %v", expectedCmd, actualCmd)
+// The listing of the built-in rsync client (one line per entry: mode, size, date, time, name).
+func TestFetchDatasetsFromServer(t *testing.T) {
+	var gotUser, gotServer string
+	list := func(username, RSYNCServer string) ([]byte, error) {
+		gotUser, gotServer = username, RSYNCServer
+		return []byte("drwxr-xr-x        4096 2026/11/30 10:00:00 .\n" +
+			"drwxr-xr-x        4096 2026/11/30 10:00:00 0ab9ba4a-9e70-4ff4-b5b2-e8f5f3e7a5c1\n" +
+			"-rw-r--r--          12 2026/11/30 10:00:00 notes.txt\n" +
+			"drwxr-xr-x        4096 2026/11/30 10:00:00 not-a-dataset\n"), nil
 	}
 
-	versionNumber = "3.2.2"
-	expectedCmd = exec.Command("rsync", "-e", "ssh -q", "--list-only", username+"@"+RSYNCServer+":retrieve/")
-	actualCmd = buildRsyncCommand(username, RSYNCServer, versionNumber)
-
-	if !reflect.DeepEqual(expectedCmd, actualCmd) {
-		t.Errorf("Expected command %v, but got %v", expectedCmd, actualCmd)
+	got, err := fetchDatasetsFromServer("jdoe", "pb-retrieve.psi.ch", list)
+	if err != nil {
+		t.Fatal(err)
 	}
+	assert.Equal(t, []string{DatasetIdPrefix + "/0ab9ba4a-9e70-4ff4-b5b2-e8f5f3e7a5c1"}, got)
+	assert.Equal(t, "jdoe", gotUser)
+	assert.Equal(t, "pb-retrieve.psi.ch", gotServer)
 }
 
 func TestParseRsyncOutput(t *testing.T) {
