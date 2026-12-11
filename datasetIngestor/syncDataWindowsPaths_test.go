@@ -73,6 +73,8 @@ func TestWindowsRetrieveFolder(t *testing.T) {
 		{`D:/retrieved`, "d:/data/run2", "D:/retrieved/data/run2"},
 		{`D:/retrieved`, "/C/data/run3", "D:/retrieved/C/data/run3"},
 		{`relative\folder`, "/data/with space", "relative/folder/data/with space"},
+		{`\\fileserver\share\out`, `C:\data\run1`, "//fileserver/share/out/data/run1"},
+		{`//fileserver/share/`, "/data/run1", "//fileserver/share/data/run1"},
 	}
 	for _, tt := range tests {
 		if got := WindowsRetrieveFolder(tt.destination, tt.sourceFolder); got != tt.want {
