@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"time"
 
 	"github.com/fatih/color"
@@ -50,7 +51,11 @@ For further help see "` + cliutils.MANUAL + `"`,
 		destinationFolders := func(datasetDetails []datasetUtils.Dataset, destinationPath string) []string {
 			folders := make([]string, len(datasetDetails))
 			for i, dataset := range datasetDetails {
-				folders[i] = destinationPath + dataset.SourceFolder
+				if runtime.GOOS == "windows" {
+					folders[i] = datasetIngestor.WindowsRetrieveFolder(destinationPath, dataset.SourceFolder)
+				} else {
+					folders[i] = destinationPath + dataset.SourceFolder
+				}
 			}
 			return folders
 		}
@@ -172,7 +177,10 @@ For further help see "` + cliutils.MANUAL + `"`,
 			log.Fatal(err)
 		}
 
-		datasetList, err := datasetUtils.GetAvailableDatasets(user["username"], RSYNCServer, datasetId, datasetIngestor.ListRetrieveFolder)
+		listRetrieveFolder := func(_ string, server string) ([]byte, error) {
+			return datasetIngestor.ListRetrieveFolder(user, server) // the full user: Windows may log in with a password
+		}
+		datasetList, err := datasetUtils.GetAvailableDatasets(user["username"], RSYNCServer, datasetId, listRetrieveFolder)
 		if err != nil {
 			log.Fatal(err)
 		}
