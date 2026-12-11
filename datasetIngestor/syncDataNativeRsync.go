@@ -254,8 +254,9 @@ func receiveWithNativeRsync(ctx context.Context, connect rsyncConnector, rsyncFl
 listWithNativeRsync returns the listing of remoteFolder on the fileserver in the format of
 `rsync --list-only` (mode, size, date, time, name per line).
 
-The listing is recursive: the rsync client does not pass --dirs on to the server, without which the
-server would list nothing.
+Only the top level is listed, as by `rsync --list-only host:folder/`: the rsync client does not pass
+--dirs on to the server (without it, or --recursive, the server lists nothing), so it is added to
+the server's arguments here.
 */
 func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFolder string, out io.Writer) ([]byte, error) {
 	// the rsync client prints the listing to the os.Stdout it sees when it is created, and has no
@@ -268,7 +269,7 @@ func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFold
 	stdout := os.Stdout
 	os.Stdout = w
 	client, err := rsyncclient.New(
-		[]string{"--list-only", "--recursive"},
+		[]string{"--list-only", "--dirs"},
 		rsyncclient.WithStderr(nopWriteCloser{out}),
 		rsyncclient.DontRestrict(),
 	)
@@ -286,7 +287,7 @@ func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFold
 	}()
 
 	remoteFolder = strings.TrimSuffix(remoteFolder, "/") + "/"
-	conn, err := connect(ctx, client.ServerCommandOptions(remoteFolder))
+	conn, err := connect(ctx, withServerOption(client.ServerCommandOptions(remoteFolder), "--dirs"))
 	if err != nil {
 		w.Close()
 		return nil, fmt.Errorf("could not start rsync on the fileserver: %w", err)
@@ -299,6 +300,18 @@ func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFold
 		return nil, err
 	}
 	return listing.Bytes(), nil
+}
+
+// withServerOption adds option to the server arguments of the rsync client, before the "." that
+// separates the options from the paths. The rsync client always emits that "."; panics if it is
+// missing, rather than run the server without the option (e.g. an empty listing without --dirs).
+func withServerOption(serverArgs []string, option string) []string {
+	for i, arg := range serverArgs {
+		if arg == "." {
+			return append(append(append([]string(nil), serverArgs[:i]...), option), serverArgs[i:]...)
+		}
+	}
+	panic(fmt.Sprintf("rsync server arguments without \".\" separator: %q", serverArgs))
 }
 
 // buildSkeleton creates the given folders (relative, slash separated) below root, copying the
