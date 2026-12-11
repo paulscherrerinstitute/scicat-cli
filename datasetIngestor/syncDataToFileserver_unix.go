@@ -74,3 +74,9 @@ func sshRsyncConnector(target string, stderr io.Writer, sshOptions ...string) rs
 		return startCmdConn(exec.CommandContext(ctx, "ssh", args...), stderr)
 	}
 }
+
+// RetrieveSkippedPaths returns the paths of a retrieved dataset that RetrieveFromFileserver does not
+// copy: none, symlinks are copied too (unlike on Windows).
+func RetrieveSkippedPaths(datasetId string, user map[string]string, RSYNCServer string, cmdOutput io.Writer) ([]string, error) {
+	return nil, nil
+}

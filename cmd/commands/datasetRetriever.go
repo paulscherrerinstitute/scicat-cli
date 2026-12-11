@@ -71,11 +71,16 @@ For further help see "` + cliutils.MANUAL + `"`,
 			}
 		}
 
-		checkSumVerification := func(destinationFolders []string) {
+		checkSumVerification := func(user map[string]string, datasetDetails []datasetUtils.Dataset, destinationFolders []string) {
 			log.Printf("\n\n\n====== Starting verification of check sums: \n\n")
-			for _, destination := range destinationFolders {
+			for i, destination := range destinationFolders {
 				log.Printf("\n=== Checking files within %s.\n", destination)
-				if err := datasetUtils.VerifyChecksumFiles(destination, os.Stdout); err != nil {
+				// files not retrieved on purpose (symlinks on Windows) are reported as skipped
+				skipped, err := datasetIngestor.RetrieveSkippedPaths(datasetDetails[i].Pid, user, RSYNCServer, os.Stdout)
+				if err != nil {
+					log.Printf("Warning: %v; symlinks, if any, will fail the verification", err)
+				}
+				if err := datasetUtils.VerifyChecksumFiles(destination, skipped, os.Stdout); err != nil {
 					log.Fatal(err)
 				}
 			}
@@ -209,7 +214,7 @@ For further help see "` + cliutils.MANUAL + `"`,
 		} else {
 			retrieveDatasets(user, datasetDetails, folders)
 			if !nochksumFlag {
-				checkSumVerification(folders)
+				checkSumVerification(user, datasetDetails, folders)
 			}
 		}
 	},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -21,9 +22,16 @@ __checksum_filename_*__ lists the archive system puts there. It replaces the she
 which needs sed, awk and a GNU-compatible sha1sum (missing on Windows; macOS's sha1sum does not
 read the list from stdin). Each line of a list is "<path>    <sha1>" (four spaces), with paths
 relative to folder; folders are marked "is_directory" and lines starting with '#' are comments.
+Listed files that were deliberately not retrieved (skipped: paths relative to folder, slash
+separated, such as symlinks on Windows) are reported as skipped instead of failing.
 One line per file is written to out.
 */
-func VerifyChecksumFiles(folder string, out io.Writer) error {
+func VerifyChecksumFiles(folder string, skipped []string, out io.Writer) error {
+	skip := make(map[string]bool, len(skipped))
+	for _, name := range skipped {
+		skip[cleanListPath(name)] = true
+	}
+
 	lists, err := filepath.Glob(filepath.Join(folder, "__checksum_filename_*__"))
 	if err != nil {
 		return err
@@ -32,7 +40,7 @@ func VerifyChecksumFiles(folder string, out io.Writer) error {
 		return fmt.Errorf("no __checksum_filename_*__ file found in %s", folder)
 	}
 
-	checked, failed := 0, 0
+	checked, failed, skippedCount := 0, 0, 0
 	for _, list := range lists {
 		f, err := os.Open(list)
 		if err != nil {
@@ -50,6 +58,11 @@ func VerifyChecksumFiles(folder string, out io.Writer) error {
 				return fmt.Errorf("%s: unexpected line %q", list, line)
 			}
 			name, want := fields[0], strings.TrimSpace(fields[1])
+			if skip[cleanListPath(name)] {
+				skippedCount++
+				fmt.Fprintf(out, "%s: SKIPPED (not retrieved)\n", name)
+				continue
+			}
 			checked++
 			got, err := sha1File(filepath.Join(folder, filepath.FromSlash(name)))
 			switch {
@@ -72,10 +85,15 @@ func VerifyChecksumFiles(folder string, out io.Writer) error {
 	if failed > 0 {
 		return fmt.Errorf("%d of %d files in %s failed the checksum verification", failed, checked, folder)
 	}
-	if checked == 0 {
+	if checked == 0 && skippedCount == 0 {
 		return errors.New("the checksum files list no files")
 	}
 	return nil
+}
+
+// cleanListPath normalises a path relative to the dataset folder ("./a//b" → "a/b").
+func cleanListPath(name string) string {
+	return path.Clean(filepath.ToSlash(name))
 }
 
 func sha1File(path string) (string, error) {
