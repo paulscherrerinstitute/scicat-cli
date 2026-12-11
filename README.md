@@ -120,7 +120,7 @@ Deploy linux versions to online beamline consoles (you need to have write access
 
 ```bash
 cd linux
-scp datasetArchiver datasetIngestor datasetRetriever  datasetGetProposal datasetCleaner SciCat egli@gfa-lc.psi.ch:/work/sls/bin/
+scp datasetArchiver datasetIngestor datasetRetriever  datasetGetProposal datasetCleaner datasetDeleter SciCat egli@gfa-lc.psi.ch:/work/sls/bin/
 ```
 
 ### PBAIngest Server

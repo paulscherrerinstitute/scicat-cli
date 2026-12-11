@@ -99,6 +99,47 @@ func TestMainFlags(t *testing.T) {
 				"argument placeholder",
 			},
 		},
+		// datasetDeleter
+		{
+			name: "datasetDeleter test with required flags only",
+			flags: map[string]interface{}{
+				"testenv":         false,
+				"devenv":          false,
+				"nonInteractive":  false,
+				"deletionCode":    "EXPIRED",
+				"deletionMessage": "",
+				"version":         false,
+				"user":            "",
+				"token":           "",
+			},
+			args: []string{"datasetDeleter", "--deletionCode", "EXPIRED", "argument placeholder"},
+		},
+		{
+			name: "datasetDeleter test with all flags set",
+			flags: map[string]interface{}{
+				"testenv":         true,
+				"devenv":          false,
+				"nonInteractive":  true,
+				"deletionCode":    "REMOVED",
+				"deletionMessage": "obsolete data",
+				"version":         true,
+				"user":            "usertest:passtest",
+				"token":           "",
+			},
+			args: []string{
+				"datasetDeleter",
+				"--testenv",
+				"--nonInteractive",
+				"--deletionCode",
+				"REMOVED",
+				"--deletionMessage",
+				"obsolete data",
+				"--user",
+				"usertest:passtest",
+				"--version",
+				"argument placeholder",
+			},
+		},
 		// datasetGetProposal
 		{
 			name: "datasetGetProposal test without flags",
