@@ -1,0 +1,10 @@
+#!/bin/bash
+
+SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
+
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR"/common.sh
+
+echo -e "${WARN_STRING}"
+arg_conversion "$@"
+"$SCRIPT_DIR"/scicat-cli datasetDeleter "${modified_args[@]}"
