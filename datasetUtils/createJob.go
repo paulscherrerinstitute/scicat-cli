@@ -13,10 +13,6 @@ type Job struct {
 	Id string `json:"id"`
 }
 
-type LandingZoneEntry struct {
-	Type TransferType `json:"type"`
-}
-
 // ArchivalJobOptions bundles the optional parameters of an archival job.
 type ArchivalJobOptions struct {
 	TapeCopies    *int
@@ -53,17 +49,15 @@ func CreateArchivalJob(client *http.Client, APIServer string, user map[string]st
 	}
 
 	type jobParamsStruct struct {
-		TapeCopies  string                      `json:"tapeCopies"`
-		Username    string                      `json:"username"`
-		OwnerGroup  string                      `json:"ownerGroup"`
-		LandingZone map[string]LandingZoneEntry `json:"landingZone,omitempty"`
+		TapeCopies string `json:"tapeCopies"`
+		Username   string `json:"username"`
+		OwnerGroup string `json:"ownerGroup"`
 	}
 
 	jobParams := jobParamsStruct{
-		TapeCopies:  "one",
-		Username:    user["username"],
-		OwnerGroup:  ownerGroup,
-		LandingZone: make(map[string]LandingZoneEntry),
+		TapeCopies: "one",
+		Username:   user["username"],
+		OwnerGroup: ownerGroup,
 	}
 
 	type createJobDto struct {
@@ -89,9 +83,6 @@ func CreateArchivalJob(client *http.Client, APIServer string, user map[string]st
 	dsMap := make([]datasetStruct, len(datasetList))
 	for i, dataset := range datasetList {
 		dsMap[i] = datasetStruct{dataset, emptyfiles}
-		if opts.TransferType != nil {
-			jobParams.LandingZone[dataset] = LandingZoneEntry{Type: *opts.TransferType}
-		}
 	}
 
 	// jobMap["datasetList"] = dsMap
