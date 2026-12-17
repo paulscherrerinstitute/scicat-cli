@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"time"
 
@@ -72,19 +71,16 @@ For further help see "` + cliutils.MANUAL + `"`,
 			}
 		}
 
-		checkSumVerification := func(destinationFolders []string) {
-			// sed '/is_directory$/d' __checksum_filename_*__ |  awk -v FS='    ' '/^[^#]/{print $2,$1}' | sha1sum -c
+		checkSumVerification := func(user map[string]string, datasetDetails []datasetUtils.Dataset, destinationFolders []string) {
 			log.Printf("\n\n\n====== Starting verification of check sums: \n\n")
-			for _, destination := range destinationFolders {
-				command := "cd " + destination + " ; sed '/is_directory$/d' __checksum_filename_*__ |  awk -v FS='    ' '/^[^#]/{print $2,$1}' | sha1sum -c"
-				cmd := exec.Command("/bin/sh", "-c", command)
-				cmd.Stdout = os.Stdout
-				cmd.Stderr = os.Stderr
-				// log.Printf("Running %v.\n", cmd.Args)
+			for i, destination := range destinationFolders {
 				log.Printf("\n=== Checking files within %s.\n", destination)
-				err := cmd.Run()
-
+				// files not retrieved on purpose (symlinks on Windows) are reported as skipped
+				skipped, err := datasetIngestor.RetrieveSkippedPaths(datasetDetails[i].Pid, user, RSYNCServer, os.Stdout)
 				if err != nil {
+					log.Printf("Warning: %v; symlinks, if any, will fail the verification", err)
+				}
+				if err := datasetUtils.VerifyChecksumFiles(destination, skipped, os.Stdout); err != nil {
 					log.Fatal(err)
 				}
 			}
@@ -218,7 +214,7 @@ For further help see "` + cliutils.MANUAL + `"`,
 		} else {
 			retrieveDatasets(user, datasetDetails, folders)
 			if !nochksumFlag {
-				checkSumVerification(folders)
+				checkSumVerification(user, datasetDetails, folders)
 			}
 		}
 	},
