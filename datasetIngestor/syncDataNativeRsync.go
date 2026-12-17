@@ -1,6 +1,7 @@
 package datasetIngestor
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -167,18 +168,7 @@ func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, rsyncFlags
 			return fmt.Errorf("could not start rsync on the fileserver: %w", err)
 		}
 		_, runErr := client.Run(ctx, conn, append([]string(nil), b.sources...))
-		closeErr := conn.Close()
-		if runErr != nil {
-			if closeErr != nil {
-				// keep both: closeErr carries e.g. ssh's exit status, often the actual cause
-				return fmt.Errorf("rsync transfer to %s failed: %w (remote: %w)", b.dest, runErr, closeErr)
-			}
-			return fmt.Errorf("rsync transfer to %s failed: %w", b.dest, runErr)
-		}
-		if closeErr != nil {
-			return fmt.Errorf("rsync on the fileserver failed: %w", closeErr)
-		}
-		return nil
+		return rsyncRunError(b.dest, runErr, conn.Close())
 	}
 
 	var skeleton *rsyncBatch
@@ -212,6 +202,116 @@ func syncWithNativeRsync(ctx context.Context, connect rsyncConnector, rsyncFlags
 		}
 	}
 	return nil
+}
+
+// rsyncRunError combines the errors of one rsync run. Both are kept: closeErr carries e.g. ssh's
+// exit status, which is often the actual cause of a failed run.
+func rsyncRunError(remotePath string, runErr, closeErr error) error {
+	if runErr != nil {
+		if closeErr != nil {
+			return fmt.Errorf("rsync transfer of %s failed: %w (remote: %w)", remotePath, runErr, closeErr)
+		}
+		return fmt.Errorf("rsync transfer of %s failed: %w", remotePath, runErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("rsync on the fileserver failed: %w", closeErr)
+	}
+	return nil
+}
+
+// rsync options for retrieving data, as the previous `rsync -av`.
+var retrieveRsyncFlags = []string{"--archive", "--verbose"}
+
+/*
+receiveWithNativeRsync copies the contents of remoteFolder on the fileserver into the local
+destFolder (created if missing), using the rsync client compiled into this binary.
+*/
+func receiveWithNativeRsync(ctx context.Context, connect rsyncConnector, rsyncFlags []string, remoteFolder, destFolder string, out io.Writer) error {
+	client, err := rsyncclient.New(
+		rsyncFlags,
+		rsyncclient.WithStderr(nopWriteCloser{out}),
+		// receiving would otherwise confine this whole process (Landlock on Linux) to destFolder,
+		// breaking anything the CLI does afterwards, such as retrieving the next dataset
+		rsyncclient.DontRestrict(),
+	)
+	if err != nil {
+		return fmt.Errorf("could not set up rsync client: %w", err)
+	}
+	if err := os.MkdirAll(destFolder, 0o755); err != nil {
+		return err
+	}
+	remoteFolder = strings.TrimSuffix(remoteFolder, "/") + "/" // the contents, not the folder itself
+	fmt.Fprintf(out, "Copying %s to %s\n", remoteFolder, destFolder)
+	conn, err := connect(ctx, client.ServerCommandOptions(remoteFolder))
+	if err != nil {
+		return fmt.Errorf("could not start rsync on the fileserver: %w", err)
+	}
+	_, runErr := client.Run(ctx, conn, []string{destFolder})
+	return rsyncRunError(remoteFolder, runErr, conn.Close())
+}
+
+/*
+listWithNativeRsync returns the listing of remoteFolder on the fileserver in the format of
+`rsync --list-only` (mode, size, date, time, name per line).
+
+Only the top level is listed, as by `rsync --list-only host:folder/`: the rsync client does not pass
+--dirs on to the server (without it, or --recursive, the server lists nothing), so it is added to
+the server's arguments here.
+*/
+func listWithNativeRsync(ctx context.Context, connect rsyncConnector, remoteFolder string, out io.Writer) ([]byte, error) {
+	// the rsync client prints the listing to the os.Stdout it sees when it is created, and has no
+	// option to change that: hand it a pipe for that moment
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	stdout := os.Stdout
+	os.Stdout = w
+	client, err := rsyncclient.New(
+		[]string{"--list-only", "--dirs"},
+		rsyncclient.WithStderr(nopWriteCloser{out}),
+		rsyncclient.DontRestrict(),
+	)
+	os.Stdout = stdout
+	if err != nil {
+		w.Close()
+		return nil, fmt.Errorf("could not set up rsync client: %w", err)
+	}
+
+	var listing bytes.Buffer
+	copied := make(chan struct{})
+	go func() {
+		io.Copy(&listing, r)
+		close(copied)
+	}()
+
+	remoteFolder = strings.TrimSuffix(remoteFolder, "/") + "/"
+	conn, err := connect(ctx, withServerOption(client.ServerCommandOptions(remoteFolder), "--dirs"))
+	if err != nil {
+		w.Close()
+		return nil, fmt.Errorf("could not start rsync on the fileserver: %w", err)
+	}
+	_, runErr := client.Run(ctx, conn, []string{""}) // no destination: list only
+	closeErr := conn.Close()
+	w.Close()
+	<-copied
+	if err := rsyncRunError(remoteFolder, runErr, closeErr); err != nil {
+		return nil, err
+	}
+	return listing.Bytes(), nil
+}
+
+// withServerOption adds option to the server arguments of the rsync client, before the "." that
+// separates the options from the paths. The rsync client always emits that "."; panics if it is
+// missing, rather than run the server without the option (e.g. an empty listing without --dirs).
+func withServerOption(serverArgs []string, option string) []string {
+	for i, arg := range serverArgs {
+		if arg == "." {
+			return append(append(append([]string(nil), serverArgs[:i]...), option), serverArgs[i:]...)
+		}
+	}
+	panic(fmt.Sprintf("rsync server arguments without \".\" separator: %q", serverArgs))
 }
 
 // buildSkeleton creates the given folders (relative, slash separated) below root, copying the
