@@ -64,6 +64,6 @@ require (
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
-	golang.org/x/exp v0.0.0-20261217223541-e6460879a3b2
+	golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9
 	golang.org/x/sys v0.51.0 // indirect
 )
